@@ -46,8 +46,9 @@ void OpenFile() {
 
 namespace detail {
 void PerfMapRegister(const void* start, const void* end, std::string_view friendly_name) {
-    if (start == end) {
-        // Nothing to register
+    // This runs for every emitted block, so look the variable up only once.
+    static const bool enabled = std::getenv("PERF_BUILDID_DIR") != nullptr;
+    if (!enabled || start == end) {
         return;
     }
 
