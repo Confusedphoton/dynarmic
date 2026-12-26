@@ -22,6 +22,8 @@ public:
     void ClearCache();
     tsl::robin_set<IR::LocationDescriptor> InvalidateRanges(const boost::icl::interval_set<ProgramCounterType>& ranges);
 
+    const auto& Ranges() const { return block_ranges; }
+
 private:
     boost::icl::interval_map<ProgramCounterType, std::set<IR::LocationDescriptor>> block_ranges;
 };

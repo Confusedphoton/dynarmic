@@ -20,6 +20,7 @@
 #include <xbyak/xbyak_util.h>
 
 #include "dynarmic/backend/exception_handler.h"
+#include "dynarmic/backend/x64/code_image.h"
 #include "dynarmic/backend/x64/reg_alloc.h"
 #include "dynarmic/common/fp/fpcr.h"
 #include "dynarmic/ir/location_descriptor.h"
@@ -87,6 +88,9 @@ public:
     /// Empties the entire cache.
     virtual void ClearCache();
 
+    /// Blocks that code emitted from now on may link to and that can be run, in no particular order.
+    std::vector<IR::LocationDescriptor> GetBlockLocations() const;
+
     /// Invalidates a selection of basic blocks.
     void InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescriptor>& locations);
 
@@ -140,6 +144,10 @@ protected:
     ExceptionHandler exception_handler;
     tsl::robin_map<IR::LocationDescriptor, BlockDescriptor> block_descriptors;
     tsl::robin_map<IR::LocationDescriptor, PatchInformation> patch_information;
+
+    // Code mapped from another JIT. The members above only describe code emitted here.
+    std::optional<CodeImage> image;
+    tsl::robin_set<IR::LocationDescriptor> invalidated_image_blocks;
 };
 
 }  // namespace Dynarmic::Backend::X64

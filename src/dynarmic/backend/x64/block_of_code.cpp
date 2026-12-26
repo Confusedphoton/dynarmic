@@ -18,6 +18,7 @@
 #    include <sys/sysctl.h>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 
@@ -57,6 +58,10 @@ namespace {
 constexpr size_t CONSTANT_POOL_SIZE = 2 * 1024 * 1024;
 constexpr size_t PRELUDE_COMMIT_SIZE = 16 * 1024 * 1024;
 
+constexpr size_t AlignUp(size_t value, size_t alignment) {
+    return (value + alignment - 1) / alignment * alignment;
+}
+
 class CustomXbyakAllocator : public Xbyak::Allocator {
 public:
 #ifdef _WIN32
@@ -75,12 +80,14 @@ public:
     bool useProtect() const override { return false; }
 #else
     static constexpr size_t DYNARMIC_PAGE_SIZE = 4096;
+    // Lets code that BlockOfCode::MapCode maps use large pages.
+    static constexpr size_t CODE_ALIGNMENT = 2 * 1024 * 1024;
 
     // Can't subclass Xbyak::MmapAllocator because it is not a pure interface
     // and doesn't expose its construtor
     uint8_t* alloc(size_t size) override {
-        // Waste a page to store the size
-        size += DYNARMIC_PAGE_SIZE;
+        // Waste a page to store the start and size of the mapping
+        size += DYNARMIC_PAGE_SIZE + CODE_ALIGNMENT;
 
 #    if defined(MAP_ANONYMOUS)
         int mode = MAP_PRIVATE | MAP_ANONYMOUS;
@@ -97,14 +104,17 @@ public:
         if (p == MAP_FAILED) {
             throw Xbyak::Error(Xbyak::ERR_CANT_ALLOC);
         }
-        std::memcpy(p, &size, sizeof(size_t));
-        return static_cast<uint8_t*>(p) + DYNARMIC_PAGE_SIZE;
+        const uintptr_t start = reinterpret_cast<uintptr_t>(p);
+        const uintptr_t code = (start + DYNARMIC_PAGE_SIZE + CODE_ALIGNMENT - 1) & ~(CODE_ALIGNMENT - 1);
+        const std::array<uintptr_t, 2> info{start, size};
+        std::memcpy(reinterpret_cast<void*>(code - DYNARMIC_PAGE_SIZE), info.data(), sizeof(info));
+        return reinterpret_cast<uint8_t*>(code);
     }
 
     void free(uint8_t* p) override {
-        size_t size;
-        std::memcpy(&size, p - DYNARMIC_PAGE_SIZE, sizeof(size_t));
-        munmap(p - DYNARMIC_PAGE_SIZE, size);
+        std::array<uintptr_t, 2> info;
+        std::memcpy(info.data(), p - DYNARMIC_PAGE_SIZE, sizeof(info));
+        munmap(reinterpret_cast<void*>(info[0]), info[1]);
     }
 
 #    ifdef DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT
@@ -259,7 +269,56 @@ void BlockOfCode::DisableWriting() {
 
 void BlockOfCode::ClearCache() {
     ASSERT(prelude_complete);
+#ifdef __linux__
+    if (mapped_size != 0) {
+        // Drop the mapped code, but keep the prelude, which may be running.
+        const size_t begin = AlignUp(static_cast<const u8*>(code_begin) - getCode(), 4096);
+        if (begin < mapped_size) {
+            void* const result = mmap(top_ + begin, mapped_size - begin, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+            ASSERT(result != MAP_FAILED);
+        }
+        mapped_size = 0;
+    }
+#endif
     SetCodePtr(code_begin);
+}
+
+size_t BlockOfCode::GetOwnCodeSize() const {
+    const size_t prelude_size = static_cast<const u8*>(code_begin) - getCode();
+    return getSize() - std::max(prelude_size, mapped_size);
+}
+
+bool BlockOfCode::HasSamePrelude(std::span<const u8> other_code) const {
+    const size_t prelude_size = static_cast<const u8*>(code_begin) - getCode();
+    const auto constants = constant_pool.Memory();
+    const size_t constants_begin = reinterpret_cast<const u8*>(constants.data()) - getCode();
+    const size_t constants_end = constants_begin + constants.size();
+    return other_code.size() >= prelude_size
+        && std::memcmp(other_code.data(), getCode(), constants_begin) == 0
+        && std::memcmp(other_code.data() + constants_end, getCode() + constants_end, prelude_size - constants_end) == 0;
+}
+
+bool BlockOfCode::MapCode([[maybe_unused]] int fd, [[maybe_unused]] u64 file_offset, [[maybe_unused]] size_t code_size, [[maybe_unused]] size_t constant_count) {
+#if defined(__linux__) && !defined(DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT)
+    // Start new code on its own large page, so that emitting it does not split a shared one.
+    const size_t size = AlignUp(code_size, 2 * 1024 * 1024);
+    if (size >= maxSize_) {
+        return false;
+    }
+    if (mmap(top_, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(file_offset)) == MAP_FAILED) {
+        return false;
+    }
+    madvise(top_, size, MADV_HUGEPAGE);
+    if (size < getSize()) {
+        madvise(top_ + size, getSize() - size, MADV_DONTNEED);
+    }
+    mapped_size = size;
+    constant_pool.Reload(constant_count);
+    setSize(size);
+    return true;
+#else
+    return false;
+#endif
 }
 
 size_t BlockOfCode::SpaceRemaining() const {

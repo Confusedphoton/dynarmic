@@ -49,10 +49,31 @@ EmitX64::~EmitX64() = default;
 
 std::optional<EmitX64::BlockDescriptor> EmitX64::GetBasicBlock(IR::LocationDescriptor descriptor) const {
     const auto iter = block_descriptors.find(descriptor);
-    if (iter == block_descriptors.end()) {
-        return std::nullopt;
+    if (iter != block_descriptors.end()) {
+        return iter->second;
     }
-    return iter->second;
+    if (image && !invalidated_image_blocks.contains(descriptor)) {
+        if (const auto* block = image->FindBlock(descriptor.Value())) {
+            return BlockDescriptor{code.getCode() + block->entrypoint, block->size};
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<IR::LocationDescriptor> EmitX64::GetBlockLocations() const {
+    std::vector<IR::LocationDescriptor> locations;
+    for (const auto& [location, block] : block_descriptors) {
+        locations.push_back(location);
+    }
+    if (image) {
+        for (const auto& block : image->blocks) {
+            const IR::LocationDescriptor location{block.location};
+            if (!invalidated_image_blocks.contains(location) && !block_descriptors.contains(location)) {
+                locations.push_back(location);
+            }
+        }
+    }
+    return locations;
 }
 
 void EmitX64::EmitVoid(EmitContext&, IR::Inst*) {
@@ -79,9 +100,9 @@ void EmitX64::EmitCallHostFunction(EmitContext& ctx, IR::Inst* inst) {
 void EmitX64::PushRSBHelper(Xbyak::Reg64 loc_desc_reg, Xbyak::Reg64 index_reg, IR::LocationDescriptor target) {
     using namespace Xbyak::util;
 
-    const auto iter = block_descriptors.find(target);
-    CodePtr target_code_ptr = iter != block_descriptors.end()
-                                ? iter->second.entrypoint
+    const auto target_block = GetBasicBlock(target);
+    CodePtr target_code_ptr = target_block
+                                ? target_block->entrypoint
                                 : code.GetReturnFromRunCodeAddress();
 
     code.mov(index_reg.cvt32(), dword[r15 + code.GetJitStateInfo().offsetof_rsb_ptr]);
@@ -378,11 +399,31 @@ void EmitX64::Patch(const IR::LocationDescriptor& target_desc, CodePtr target_co
         EmitPatchMovRcx(target_code_ptr);
     }
 
+    if (image) {
+        for (const auto& patch : image->FindPatches(target_desc.Value())) {
+            code.SetCodePtr(code.getCode() + patch.offset);
+            switch (patch.kind) {
+            case CodeImage::PatchKind::Jg:
+                EmitPatchJg(target_desc, target_code_ptr);
+                break;
+            case CodeImage::PatchKind::Jz:
+                EmitPatchJz(target_desc, target_code_ptr);
+                break;
+            case CodeImage::PatchKind::Jmp:
+                EmitPatchJmp(target_desc, target_code_ptr);
+                break;
+            case CodeImage::PatchKind::MovRcx:
+                EmitPatchMovRcx(target_code_ptr);
+                break;
+            }
+        }
+    }
+
     code.SetCodePtr(save_code_ptr);
 }
 
 void EmitX64::Unpatch(const IR::LocationDescriptor& target_desc) {
-    if (patch_information.count(target_desc)) {
+    if (image || patch_information.count(target_desc)) {
         Patch(target_desc, nullptr);
     }
 }
@@ -390,6 +431,8 @@ void EmitX64::Unpatch(const IR::LocationDescriptor& target_desc) {
 void EmitX64::ClearCache() {
     block_descriptors.clear();
     patch_information.clear();
+    image.reset();
+    invalidated_image_blocks.clear();
 
     PerfMapClear();
 }
@@ -401,14 +444,16 @@ void EmitX64::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescriptor>
     };
 
     for (const auto& descriptor : locations) {
-        const auto it = block_descriptors.find(descriptor);
-        if (it == block_descriptors.end()) {
+        if (!GetBasicBlock(descriptor)) {
             continue;
         }
 
         Unpatch(descriptor);
 
-        block_descriptors.erase(it);
+        block_descriptors.erase(descriptor);
+        if (image && image->FindBlock(descriptor.Value())) {
+            invalidated_image_blocks.insert(descriptor);
+        }
     }
 }
 

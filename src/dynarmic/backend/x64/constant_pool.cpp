@@ -35,4 +35,12 @@ Xbyak::Address ConstantPool::GetConstant(const Xbyak::AddressFrame& frame, u64 l
     return frame[code.rip + iter->second];
 }
 
+void ConstantPool::Reload(size_t count) {
+    ASSERT(count <= pool.size());
+    constant_info.clear();
+    for (insertion_point = 0; insertion_point < count; ++insertion_point) {
+        constant_info.insert({pool[insertion_point], &pool[insertion_point]});
+    }
+}
+
 }  // namespace Dynarmic::Backend::X64

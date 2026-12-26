@@ -6,6 +6,7 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include <mcl/stdint.hpp>
@@ -50,6 +51,13 @@ public:
     ArgCallback(Function fn, u64 arg)
             : fn(reinterpret_cast<void (*)()>(fn)), arg(arg) {}
 
+    /// Makes emitted code load the argument from this offset in the JIT state.
+    ArgCallback WithArgFromJitState(size_t offset) const {
+        ArgCallback result = *this;
+        result.jit_state_offset = offset;
+        return result;
+    }
+
     using Callback::EmitCall;
 
     void EmitCall(BlockOfCode& code, std::function<void(RegList)> fn) const override;
@@ -58,6 +66,9 @@ public:
 private:
     void (*fn)();
     u64 arg;
+    std::optional<size_t> jit_state_offset;
+
+    void EmitLoadArg(BlockOfCode& code, Xbyak::Reg64 reg) const;
 };
 
 }  // namespace Dynarmic::Backend::X64

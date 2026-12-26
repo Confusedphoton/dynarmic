@@ -9,6 +9,8 @@
 
 #include <mcl/stdint.hpp>
 
+#include "dynarmic/backend/x64/host_pointers.h"
+
 namespace Dynarmic::Backend::X64 {
 
 class BlockOfCode;
@@ -51,6 +53,8 @@ struct A32JitState {
     std::array<u64, RSBSize> rsb_location_descriptors;
     std::array<u64, RSBSize> rsb_codeptrs;
     void ResetRSB();
+
+    HostPointers host;
 
     u32 fpsr_exc = 0;
     u32 fpsr_qc = 0;

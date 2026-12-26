@@ -65,7 +65,9 @@ struct Jit::Impl {
             , emitter(block_of_code, conf, jit)
             , polyfill_options(GenPolyfillOptions(block_of_code))
             , conf(std::move(conf))
-            , jit_interface(jit) {}
+            , jit_interface(jit) {
+        jit_state.host.SetFromConfig(this->conf);
+    }
 
     ~Impl() = default;
 
@@ -127,6 +129,7 @@ struct Jit::Impl {
     void Reset() {
         ASSERT(!jit_interface->is_executing);
         jit_state = {};
+        jit_state.host.SetFromConfig(conf);
     }
 
     void HaltExecution(HaltReason hr) {

@@ -28,6 +28,13 @@ public:
 
     Xbyak::Address GetConstant(const Xbyak::AddressFrame& frame, u64 lower, u64 upper = 0);
 
+    /// Number of constants placed so far.
+    size_t Count() const { return insertion_point; }
+    /// Forgets all constants, then takes over the `count` constants that are now in the pool's memory.
+    void Reload(size_t count);
+    /// The memory that constants are placed in.
+    std::span<const std::byte> Memory() const { return std::as_bytes(pool); }
+
 private:
     static constexpr size_t align_size = 16;  // bytes
 

@@ -12,6 +12,7 @@
 
 #include "dynarmic/backend/block_range_information.h"
 #include "dynarmic/backend/x64/a64_jitstate.h"
+#include "dynarmic/backend/x64/devirtualize.h"
 #include "dynarmic/backend/x64/emit_x64.h"
 #include "dynarmic/frontend/A64/a64_location_descriptor.h"
 #include "dynarmic/interface/A64/a64.h"
@@ -21,6 +22,12 @@
 namespace Dynarmic::Backend::X64 {
 
 class RegAlloc;
+
+/// A call to a user callback that finds the callback object through the JIT state.
+template<auto mfp>
+ArgCallback DevirtualizeFromState(A64::UserCallbacks* callbacks) {
+    return Devirtualize<mfp>(callbacks).WithArgFromJitState(offsetof(A64JitState, host.callbacks));
+}
 
 struct A64EmitContext final : public EmitContext {
     A64EmitContext(const A64::UserConfig& conf, RegAlloc& reg_alloc, IR::Block& block);
@@ -49,7 +56,20 @@ public:
 
     void ClearCache() override;
 
+    void* FastDispatchTable() { return fast_dispatch_table.data(); }
+
     void InvalidateCacheRanges(const boost::icl::interval_set<u64>& ranges);
+
+    /// Describes the emitted code for ImportCode. Empty if that is not possible.
+    std::vector<u8> ExportCode() const;
+    /// Replaces all emitted code with code that another JIT exported. `tables` must stay valid until
+    /// the cache is cleared or replaced.
+    bool ImportCode(int fd, u64 file_offset, std::span<const u8> file_code, std::span<const u8> tables);
+    /// Whether guest memory holds the instructions that exported code was translated from.
+    bool MatchesGuestCode(std::span<const u8> tables) const;
+    /// Takes over which accesses another JIT found it cannot do through fastmem, and drops blocks
+    /// that try to.
+    void CopyFastmemExclusions(const A64EmitX64& other);
 
 protected:
     const A64::UserConfig conf;
@@ -78,7 +98,7 @@ protected:
 
     const void* terminal_handler_pop_rsb_hint;
     const void* terminal_handler_fast_dispatch_hint = nullptr;
-    FastDispatchEntry& (*fast_dispatch_table_lookup)(u64) = nullptr;
+    FastDispatchEntry& (*fast_dispatch_table_lookup)(u64, FastDispatchEntry*) = nullptr;
     void GenTerminalHandlers();
 
     // Microinstruction emitters

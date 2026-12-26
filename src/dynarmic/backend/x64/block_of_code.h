@@ -8,6 +8,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <span>
 #include <type_traits>
 
 #include <mcl/bit/bit_field.hpp>
@@ -142,6 +143,17 @@ public:
         return return_from_run_code[FORCE_RETURN];
     }
 
+    /// Bytes in use from the start of the buffer, including the prelude.
+    std::span<const u8> GetEmittedCode() const { return {getCode(), getSize()}; }
+    /// Bytes emitted after the prelude and any code that MapCode mapped.
+    size_t GetOwnCodeSize() const;
+    size_t GetConstantCount() const { return constant_pool.Count(); }
+    /// Whether another buffer starts with the same prelude, apart from its constants.
+    bool HasSamePrelude(std::span<const u8> other_code) const;
+    /// Replaces the contents with a private mapping of code that another buffer emitted, which must
+    /// have the same prelude. New code is emitted after it. Returns false if the mapping fails.
+    bool MapCode(int fd, u64 file_offset, size_t code_size, size_t constant_count);
+
     void int3() { db(0xCC); }
 
     /// Allocate memory of `size` bytes from the same block of memory the code is in.
@@ -184,6 +196,7 @@ private:
 
     bool prelude_complete = false;
     CodePtr code_begin = nullptr;
+    size_t mapped_size = 0;
 
 #ifdef _WIN32
     size_t committed_size = 0;

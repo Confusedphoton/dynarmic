@@ -9,6 +9,7 @@
 
 #include <mcl/stdint.hpp>
 
+#include "dynarmic/backend/x64/host_pointers.h"
 #include "dynarmic/backend/x64/nzcv_util.h"
 #include "dynarmic/frontend/A64/a64_location_descriptor.h"
 
@@ -59,6 +60,8 @@ struct A64JitState {
         rsb_location_descriptors.fill(0xFFFFFFFFFFFFFFFFull);
         rsb_codeptrs.fill(0);
     }
+
+    HostPointers host;
 
     u32 fpsr_exc = 0;
     u32 fpsr_qc = 0;

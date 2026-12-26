@@ -30,9 +30,9 @@ using namespace Backend::X64;
 
 static RunCodeCallbacks GenRunCodeCallbacks(A64::UserCallbacks* cb, CodePtr (*LookupBlock)(void* lookup_block_arg), void* arg, const A64::UserConfig& conf) {
     return RunCodeCallbacks{
-        std::make_unique<ArgCallback>(LookupBlock, reinterpret_cast<u64>(arg)),
-        std::make_unique<ArgCallback>(Devirtualize<&A64::UserCallbacks::AddTicks>(cb)),
-        std::make_unique<ArgCallback>(Devirtualize<&A64::UserCallbacks::GetTicksRemaining>(cb)),
+        std::make_unique<ArgCallback>(ArgCallback(LookupBlock, reinterpret_cast<u64>(arg)).WithArgFromJitState(offsetof(A64JitState, host.lookup_block_arg))),
+        std::make_unique<ArgCallback>(DevirtualizeFromState<&A64::UserCallbacks::AddTicks>(cb)),
+        std::make_unique<ArgCallback>(DevirtualizeFromState<&A64::UserCallbacks::GetTicksRemaining>(cb)),
         conf.enable_cycle_counting,
     };
 }
@@ -40,10 +40,10 @@ static RunCodeCallbacks GenRunCodeCallbacks(A64::UserCallbacks* cb, CodePtr (*Lo
 static std::function<void(BlockOfCode&)> GenRCP(const A64::UserConfig& conf) {
     return [conf](BlockOfCode& code) {
         if (conf.page_table) {
-            code.mov(code.r14, mcl::bit_cast<u64>(conf.page_table));
+            code.mov(code.r14, code.qword[code.r15 + offsetof(A64JitState, host.page_table)]);
         }
         if (conf.fastmem_pointer) {
-            code.mov(code.r13, mcl::bit_cast<u64>(conf.fastmem_pointer));
+            code.mov(code.r13, code.qword[code.r15 + offsetof(A64JitState, host.fastmem_pointer)]);
         }
     };
 }
@@ -63,6 +63,7 @@ public:
             , emitter(block_of_code, conf, jit)
             , polyfill_options(GenPolyfillOptions(block_of_code)) {
         ASSERT(conf.page_table_address_space_bits >= 12 && conf.page_table_address_space_bits <= 64);
+        SetHostPointers();
     }
 
     ~Impl() = default;
@@ -126,9 +127,49 @@ public:
         HaltExecution(HaltReason::CacheInvalidation);
     }
 
+    std::vector<u8> ExportCode() {
+        ASSERT(!is_executing);
+        PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
+        return emitter.ExportCode();
+    }
+
+    std::span<const u8> GetEmittedCode() const {
+        return block_of_code.GetEmittedCode();
+    }
+
+    size_t GetOwnCodeSize() const {
+        return invalidate_entire_cache ? 0 : block_of_code.GetOwnCodeSize();
+    }
+
+    bool MatchesGuestCode(std::span<const u8> tables) const {
+        return emitter.MatchesGuestCode(tables);
+    }
+
+    bool ImportCode(int fd, u64 file_offset, std::span<const u8> code, std::span<const u8> tables) {
+        ASSERT(!is_executing);
+        PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
+        jit_state.ResetRSB();
+        return emitter.ImportCode(fd, file_offset, code, tables);
+    }
+
+    void CompileBlocksOf(const Impl& other) {
+        ASSERT(!is_executing && !other.is_executing);
+        PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
+        jit_state.ResetRSB();
+        const auto own_locations = emitter.GetBlockLocations();
+        emitter.CopyFastmemExclusions(other.emitter);
+        for (const auto& location : own_locations) {
+            GetBlock(location);
+        }
+        for (const auto& location : other.emitter.GetBlockLocations()) {
+            GetBlock(location);
+        }
+    }
+
     void Reset() {
         ASSERT(!is_executing);
         jit_state = {};
+        SetHostPointers();
     }
 
     void HaltExecution(HaltReason hr) {
@@ -239,6 +280,15 @@ public:
     }
 
 private:
+    void SetHostPointers() {
+        jit_state.host.SetFromConfig(conf);
+        jit_state.host.lookup_block_arg = this;
+        jit_state.host.page_table = conf.page_table;
+        jit_state.host.fast_dispatch_table = emitter.FastDispatchTable();
+        jit_state.host.tpidr_el0 = conf.tpidr_el0;
+        jit_state.host.tpidrro_el0 = conf.tpidrro_el0;
+    }
+
     static CodePtr GetCurrentBlockThunk(void* thisptr) {
         Jit::Impl* this_ = static_cast<Jit::Impl*>(thisptr);
         return this_->GetCurrentBlock();
@@ -346,6 +396,30 @@ void Jit::ClearCache() {
 
 void Jit::InvalidateCacheRange(u64 start_address, size_t length) {
     impl->InvalidateCacheRange(start_address, length);
+}
+
+std::vector<std::uint8_t> Jit::ExportCode() {
+    return impl->ExportCode();
+}
+
+std::span<const std::uint8_t> Jit::GetEmittedCode() const {
+    return impl->GetEmittedCode();
+}
+
+std::size_t Jit::GetOwnCodeSize() const {
+    return impl->GetOwnCodeSize();
+}
+
+bool Jit::MatchesGuestCode(std::span<const std::uint8_t> tables) const {
+    return impl->MatchesGuestCode(tables);
+}
+
+bool Jit::ImportCode(int fd, std::uint64_t file_offset, std::span<const std::uint8_t> code, std::span<const std::uint8_t> tables) {
+    return impl->ImportCode(fd, file_offset, code, tables);
+}
+
+void Jit::CompileBlocksOf(const Jit& other) {
+    impl->CompileBlocksOf(*other.impl);
 }
 
 void Jit::Reset() {

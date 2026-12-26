@@ -275,6 +275,7 @@ if ("x86_64" IN_LIST ARCHITECTURE)
         backend/x64/block_of_code.h
         backend/x64/callback.cpp
         backend/x64/callback.h
+        backend/x64/code_image.h
         backend/x64/constant_pool.cpp
         backend/x64/constant_pool.h
         backend/x64/constants.h
@@ -297,6 +298,7 @@ if ("x86_64" IN_LIST ARCHITECTURE)
         backend/x64/exclusive_monitor.cpp
         backend/x64/exclusive_monitor_friend.h
         backend/x64/host_feature.h
+        backend/x64/host_pointers.h
         backend/x64/hostloc.cpp
         backend/x64/hostloc.h
         backend/x64/jitstate_info.h

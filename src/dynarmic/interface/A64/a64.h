@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,35 @@ public:
      * @param length The length (in bytes) of the range to invalidate.
      */
     void InvalidateCacheRange(std::uint64_t start_address, std::size_t length);
+
+    /**
+     * Sharing compiled code between JITs, also across processes (x64 Linux hosts only). A JIT can
+     * adopt code from another JIT with the same configuration, apart from its pointers and processor
+     * id. Processes must run the same executable at the same address. None of these can be called
+     * from a callback.
+     *
+     * To share, write GetEmittedCode() and the tables from ExportCode() to a file. The code must
+     * start at a multiple of 2 MiB, and the file must reach the next multiple after its end.
+     */
+
+    /// Describes the compiled code. Empty if the code cannot be shared.
+    std::vector<std::uint8_t> ExportCode();
+    /// The compiled code itself.
+    std::span<const std::uint8_t> GetEmittedCode() const;
+    /// Whether guest memory holds the instructions that exported code was compiled from.
+    /// ImportCode does not check this.
+    bool MatchesGuestCode(std::span<const std::uint8_t> tables) const;
+    /**
+     * Replaces all compiled code with exported code. Later changes stay private to this JIT.
+     * @param code The exported code, as mapped from the file. Only used during the call.
+     * @param tables Must stay valid and unchanged for as long as this JIT exists.
+     * @returns false if the configuration differs, in which case this JIT keeps its own code.
+     */
+    bool ImportCode(int fd, std::uint64_t file_offset, std::span<const std::uint8_t> code, std::span<const std::uint8_t> tables);
+    /// Bytes of code compiled since the cache was last cleared or replaced by ImportCode.
+    std::size_t GetOwnCodeSize() const;
+    /// Compiles every block that the other JIT has and this one lacks.
+    void CompileBlocksOf(const Jit& other);
 
     /**
      * Reset CPU state to state at startup. Does not clear code cache.

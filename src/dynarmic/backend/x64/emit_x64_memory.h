@@ -338,27 +338,27 @@ const void* EmitWriteMemoryMov(BlockOfCode& code, const Xbyak::RegExp& addr, int
     return fastmem_location;
 }
 
-template<typename UserConfig>
+template<typename JitState, typename UserConfig>
 void EmitExclusiveLock(BlockOfCode& code, const UserConfig& conf, Xbyak::Reg64 pointer, Xbyak::Reg32 tmp) {
     if (conf.HasOptimization(OptimizationFlag::Unsafe_IgnoreGlobalMonitor)) {
         return;
     }
 
-    code.mov(pointer, mcl::bit_cast<u64>(GetExclusiveMonitorLockPointer(conf.global_monitor)));
+    code.mov(pointer, qword[r15 + offsetof(JitState, host.exclusive_lock)]);
     EmitSpinLockLock(code, pointer, tmp);
 }
 
-template<typename UserConfig>
+template<typename JitState, typename UserConfig>
 void EmitExclusiveUnlock(BlockOfCode& code, const UserConfig& conf, Xbyak::Reg64 pointer, Xbyak::Reg32 tmp) {
     if (conf.HasOptimization(OptimizationFlag::Unsafe_IgnoreGlobalMonitor)) {
         return;
     }
 
-    code.mov(pointer, mcl::bit_cast<u64>(GetExclusiveMonitorLockPointer(conf.global_monitor)));
+    code.mov(pointer, qword[r15 + offsetof(JitState, host.exclusive_lock)]);
     EmitSpinLockUnlock(code, pointer, tmp);
 }
 
-template<typename UserConfig>
+template<typename JitState, typename UserConfig>
 void EmitExclusiveTestAndClear(BlockOfCode& code, const UserConfig& conf, Xbyak::Reg64 vaddr, Xbyak::Reg64 pointer, Xbyak::Reg64 tmp) {
     if (conf.HasOptimization(OptimizationFlag::Unsafe_IgnoreGlobalMonitor)) {
         return;
@@ -366,15 +366,14 @@ void EmitExclusiveTestAndClear(BlockOfCode& code, const UserConfig& conf, Xbyak:
 
     code.mov(tmp, 0xDEAD'DEAD'DEAD'DEAD);
     const size_t processor_count = GetExclusiveMonitorProcessorCount(conf.global_monitor);
+    code.mov(pointer, qword[r15 + offsetof(JitState, host.exclusive_addresses)]);
     for (size_t processor_index = 0; processor_index < processor_count; processor_index++) {
-        if (processor_index == conf.processor_id) {
-            continue;
-        }
+        // This includes our own reservation, which the write uses up either way. Skipping it would
+        // make the code differ between processors.
         Xbyak::Label ok;
-        code.mov(pointer, mcl::bit_cast<u64>(GetExclusiveMonitorAddressPointer(conf.global_monitor, processor_index)));
-        code.cmp(qword[pointer], vaddr);
+        code.cmp(qword[pointer + processor_index * sizeof(VAddr)], vaddr);
         code.jne(ok);
-        code.mov(qword[pointer], tmp);
+        code.mov(qword[pointer + processor_index * sizeof(VAddr)], tmp);
         code.L(ok);
     }
 }
